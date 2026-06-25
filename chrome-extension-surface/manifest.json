@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Local Manga & Manhua Translator",
+  "version": "1.0",
+  "description": "Translates manga/manhua panels locally in real-time using FastAPI, manga-ocr/PaddleOCR, and LM Studio.",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://localhost:8001/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}
