@@ -5,7 +5,8 @@
   "description": "Translates manga/manhua panels locally in real-time using FastAPI, manga-ocr/PaddleOCR, and LM Studio.",
   "permissions": [
     "activeTab",
-    "scripting"
+    "scripting",
+    "storage"
   ],
   "host_permissions": [
     "http://localhost:8001/*",

@@ -97,7 +97,7 @@ class OCRResult(BaseModel):
 
 class TranslationRequest(BaseModel):
     image: str
-    language: Literal["ja", "zh", "jp", "cn"] = "jp"
+    language: Literal["ja", "zh", "jp", "cn", "es"] = "jp"
     font_size: int = None
     font_size_offset: int = 0
     ocr_results: list[OCRResult] = None
@@ -116,6 +116,7 @@ openai_client = OpenAI(base_url=LM_STUDIO_URL, api_key="lm-studio")
 mocr_instance = None
 paddle_ocr_ja_instance = None
 paddle_ocr_zh_instance = None
+paddle_ocr_es_instance = None
 detector_instance = None
 
 def get_detector():
@@ -135,7 +136,7 @@ def get_mocr():
     return mocr_instance
 
 def get_paddle_ocr(lang: str):
-    global paddle_ocr_ja_instance, paddle_ocr_zh_instance
+    global paddle_ocr_ja_instance, paddle_ocr_zh_instance, paddle_ocr_es_instance
     import paddle
     device = 'gpu' if (torch.cuda.is_available() and paddle.is_compiled_with_cuda()) else 'cpu'
     if lang == "ja":
@@ -150,6 +151,12 @@ def get_paddle_ocr(lang: str):
             from paddleocr import PaddleOCR
             paddle_ocr_zh_instance = PaddleOCR(use_textline_orientation=False, lang='ch', device=device, enable_mkldnn=False)
         return paddle_ocr_zh_instance
+    elif lang == "es":
+        if paddle_ocr_es_instance is None:
+            logger.info(f"Initializing PaddleOCR for Spanish/Latin script (device={device})...")
+            from paddleocr import PaddleOCR
+            paddle_ocr_es_instance = PaddleOCR(use_textline_orientation=False, lang='es', device=device, enable_mkldnn=False)
+        return paddle_ocr_es_instance
 
 def detect_text_language(text, default_lang="ja"):
     for char in text:
@@ -237,22 +244,27 @@ def get_line_height(font):
         except AttributeError:
             return 12
 
-def wrap_text(text, font, max_width):
-    words = text.split()
-    if not words:
+def wrap_text(text, font, max_width, language="en"):
+    # CJK (Japanese/Chinese) has no spaces — split into individual characters
+    # English/Spanish: split by whitespace and join with a space
+    is_cjk = language in ("ja", "zh")
+    tokens = list(text) if is_cjk else text.split()
+    joiner = "" if is_cjk else " "
+
+    if not tokens:
         return []
     lines = []
     current_line = []
-    for word in words:
-        test_line = " ".join(current_line + [word])
+    for token in tokens:
+        test_line = joiner.join(current_line + [token])
         w, _ = get_text_size(test_line, font)
         if w <= max_width or not current_line:
-            current_line.append(word)
+            current_line.append(token)
         else:
-            lines.append(" ".join(current_line))
-            current_line = [word]
+            lines.append(joiner.join(current_line))
+            current_line = [token]
     if current_line:
-        lines.append(" ".join(current_line))
+        lines.append(joiner.join(current_line))
     return lines
 
 def fit_text_to_box(text, box_w, box_h, font_size=24, language="en"):
@@ -270,14 +282,14 @@ def fit_text_to_box(text, box_w, box_h, font_size=24, language="en"):
         
     # Initialize fallback with min_size
     best_font = load_font(min_size, language)
-    best_lines = wrap_text(text, best_font, max_text_w)
+    best_lines = wrap_text(text, best_font, max_text_w, language)
     best_line_height = get_line_height(best_font)
     best_total_height = len(best_lines) * best_line_height
     best_size = min_size
     
     for size in range(max_size, min_size - 1, -1):
         font = load_font(size, language)
-        lines = wrap_text(text, font, max_text_w)
+        lines = wrap_text(text, font, max_text_w, language)
         line_h = get_line_height(font)
         total_h = len(lines) * line_h
         
@@ -295,51 +307,26 @@ def fit_text_to_box(text, box_w, box_h, font_size=24, language="en"):
 
 def get_bubble_color(image_cv, poly):
     h, w = image_cv.shape[:2]
-    poly_pts = []
-    for pt in poly:
-        poly_pts.append([float(pt[0]), float(pt[1])])
-    
-    xs = [pt[0] for pt in poly_pts]
-    ys = [pt[1] for pt in poly_pts]
-    cx = sum(xs) / len(xs)
-    cy = sum(ys) / len(ys)
-    
-    shrunken_poly = []
-    for x, y in poly_pts:
-        dx = cx - x
-        dy = cy - y
-        dist = (dx**2 + dy**2)**0.5
-        if dist > 0:
-            shrink_amt = min(3.0, dist * 0.15)
-            nx = x + (dx / dist) * shrink_amt
-            ny = y + (dy / dist) * shrink_amt
-        else:
-            nx, ny = x, y
-        shrunken_poly.append([int(round(nx)), int(round(ny))])
-        
+
+    # Fill the polygon interior (not just the outline border)
     mask = np.zeros((h, w), dtype=np.uint8)
-    pts = np.array(shrunken_poly, dtype=np.int32).reshape((-1, 1, 2))
-    cv2.polylines(mask, [pts], isClosed=True, color=255, thickness=1)
-    
-    border_coords = np.argwhere(mask == 255)
-    if len(border_coords) == 0:
-        sampled_bgr = []
-        for pt in shrunken_poly:
-            px = min(w - 1, max(0, pt[0]))
-            py = min(h - 1, max(0, pt[1]))
-            sampled_bgr.append(image_cv[py, px])
-        sampled_bgr = np.array(sampled_bgr)
-    else:
-        valid_coords = []
-        for y, x in border_coords:
-            if 0 <= x < w and 0 <= y < h:
-                valid_coords.append([y, x])
-        if valid_coords:
-            valid_coords = np.array(valid_coords)
-            sampled_bgr = image_cv[valid_coords[:, 0], valid_coords[:, 1]]
-        else:
-            return (255, 255, 255)
-            
+    pts = np.array([[int(round(pt[0])), int(round(pt[1]))] for pt in poly], dtype=np.int32)
+    cv2.fillPoly(mask, [pts], 255)
+
+    # Erode inward to avoid sampling the ink border strokes along the polygon edges
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    mask_eroded = cv2.erode(mask, kernel, iterations=1)
+
+    interior_coords = np.argwhere(mask_eroded == 255)
+    if len(interior_coords) == 0:
+        # Fallback: polygon too small to erode — use center pixel
+        cx = int(round(sum(pt[0] for pt in poly) / len(poly)))
+        cy = int(round(sum(pt[1] for pt in poly) / len(poly)))
+        cx = min(w - 1, max(0, cx))
+        cy = min(h - 1, max(0, cy))
+        return tuple(map(int, image_cv[cy, cx]))
+
+    sampled_bgr = image_cv[interior_coords[:, 0], interior_coords[:, 1]]
     median_bgr = np.median(sampled_bgr, axis=0)
     return tuple(map(int, median_bgr))
 
@@ -548,8 +535,25 @@ async def translate_endpoint(request: TranslationRequest):
                                 text = "".join(rec_texts).strip()
                                 if text:
                                     line_texts.append(text)
+                        elif norm_lang == "es":
+                            line_cv = np.array(line_crop)
+                            line_cv = line_cv[:, :, ::-1].copy()
+                            detector_es = get_paddle_ocr("es")
+                            res = detector_es.predict(line_cv)
+                            if res and len(res) > 0:
+                                item = res[0]
+                                rec_texts = item.json.get('res', {}).get('rec_texts', [])
+                                # Spanish words within a line are space-separated
+                                text = " ".join(rec_texts).strip()
+                                if text:
+                                    line_texts.append(text)
                                     
-                    bubble_text = "".join(line_texts)
+                    # Join lines: CJK has no spaces; Spanish/English lines are space-separated
+                    if norm_lang == "es":
+                        bubble_text = " ".join(line_texts)
+                    else:
+                        bubble_text = "".join(line_texts)
+                    
                     if bubble_text:
                         bubble_poly = [
                             [bubble_x1, bubble_y1],
@@ -562,7 +566,12 @@ async def translate_endpoint(request: TranslationRequest):
                 # 3. Translation Execution
                 if ocr_results:
                     original_texts = [res.text for res in ocr_results]
-                    source_lang_str = "Japanese" if norm_lang == "ja" else "Chinese"
+                    if norm_lang == "ja":
+                        source_lang_str = "Japanese"
+                    elif norm_lang == "zh":
+                        source_lang_str = "Chinese"
+                    else:
+                        source_lang_str = "Spanish"
                     translated_texts = translate_texts_batch(original_texts, source_lang_str)
                     for i, res in enumerate(ocr_results):
                         res.translation = translated_texts[i] if i < len(translated_texts) else res.text

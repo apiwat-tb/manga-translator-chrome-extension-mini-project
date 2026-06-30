@@ -49,7 +49,8 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       sendResponse({ 
         status: "success", 
         translatedImage: data.image,
-        ocrResults: data.ocr_results
+        ocrResults: data.ocr_results,
+        inpainted_image: data.inpainted_image
       });
     })
     .catch(error => {

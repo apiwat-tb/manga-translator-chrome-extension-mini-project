@@ -111,6 +111,24 @@
   <!-- Mock Chrome Extension Layer for browser testing -->
   <script>
     window.chrome = window.chrome || {};
+    window.chrome.storage = {
+      local: {
+        get: function(keys, callback) {
+          const result = {};
+          const keyList = Array.isArray(keys) ? keys : [keys];
+          keyList.forEach(k => {
+            result[k] = localStorage.getItem("mock_storage_" + k) === "true";
+          });
+          callback(result);
+        },
+        set: function(items, callback) {
+          for (let k in items) {
+            localStorage.setItem("mock_storage_" + k, items[k]);
+          }
+          if (callback) callback();
+        }
+      }
+    };
     window.chrome.runtime = {
       onMessage: {
         addListener: () => {}
@@ -141,7 +159,8 @@
             callback({
               status: "success",
               translatedImage: data.image,
-              ocrResults: data.ocr_results
+              ocrResults: data.ocr_results,
+              inpainted_image: data.inpainted_image
             });
           })
           .catch(error => {

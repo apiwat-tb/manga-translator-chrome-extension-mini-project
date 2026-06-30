@@ -252,15 +252,22 @@ let currentLanguage = "jp"; // "jp" or "cn"
 let currentFontSize = 24; // absolute font size, default 24
 let reRenderDebounce = null;
 
-// Map to store processed image states: imgElement -> { originalSrc, isTranslated, language, fontSize, ocrResults, overlayElement, resizeObserver }
+// Map to store processed image states: key (img src) -> { originalSrc, isTranslated, isLoading, language, fontSize, ocrResults, overlayElement, resizeObserver }
 const imageStates = new Map();
 
-// Helper: Reposition overlay relative to layout offsets of target image
+// Helper: Get stable string key for imageStates from an img element (strips query params & hash)
+function getImgKey(img) {
+  return (img.src || "").split('?')[0].split('#')[0];
+}
+
+// Helper: Reposition overlay using getBoundingClientRect so it works inside scrollable/nested containers
 function repositionOverlay(img, overlay) {
-  overlay.style.top = `${img.offsetTop}px`;
-  overlay.style.left = `${img.offsetLeft}px`;
-  overlay.style.width = `${img.offsetWidth}px`;
-  overlay.style.height = `${img.offsetHeight}px`;
+  const imgRect    = img.getBoundingClientRect();
+  const parentRect = img.parentElement.getBoundingClientRect();
+  overlay.style.top    = `${imgRect.top  - parentRect.top}px`;
+  overlay.style.left   = `${imgRect.left - parentRect.left}px`;
+  overlay.style.width  = `${imgRect.width}px`;
+  overlay.style.height = `${imgRect.height}px`;
 }
 
 // Helper: Draw solid colors over the speech bubble locations on canvas mask
@@ -407,6 +414,7 @@ sidebar.innerHTML = `
       <div class="mt-lang-toggle">
         <button id="mt-lang-jp" class="mt-toggle-btn active" style="flex: 1;">JP</button>
         <button id="mt-lang-cn" class="mt-toggle-btn" style="flex: 1;">CN</button>
+        <button id="mt-lang-es" class="mt-toggle-btn" style="flex: 1;">ES</button>
       </div>
     </div>
     
@@ -487,6 +495,7 @@ document.body.appendChild(imageTrigger);
 const sidebarToggle = document.getElementById("mt-sidebar-toggle");
 const langJpBtn = document.getElementById("mt-lang-jp");
 const langCnBtn = document.getElementById("mt-lang-cn");
+const langEsBtn = document.getElementById("mt-lang-es");
 const fontVal = document.getElementById("mt-font-val");
 const fontSlider = document.getElementById("mt-font-slider");
 const fontDecBtn = document.getElementById("mt-font-dec");
@@ -507,6 +516,10 @@ langJpBtn.addEventListener("click", () => {
 
 langCnBtn.addEventListener("click", () => {
   setLanguage("cn");
+});
+
+langEsBtn.addEventListener("click", () => {
+  setLanguage("es");
 });
 
 fontSlider.addEventListener("input", (e) => {
@@ -534,17 +547,14 @@ fontIncBtn.addEventListener("click", () => {
 });
 
 function setLanguage(lang) {
-  // Normalize
+  // Normalize aliases
   if (lang === "ja") lang = "jp";
   if (lang === "zh") lang = "cn";
   currentLanguage = lang;
-  if (lang === "jp") {
-    langJpBtn.classList.add("active");
-    langCnBtn.classList.remove("active");
-  } else {
-    langCnBtn.classList.add("active");
-    langJpBtn.classList.remove("active");
-  }
+  // Use classList.toggle(cls, force) to set each button cleanly
+  langJpBtn.classList.toggle("active", lang === "jp");
+  langCnBtn.classList.toggle("active", lang === "cn");
+  langEsBtn.classList.toggle("active", lang === "es");
 }
 
 // Timeout handlers to prevent layout jitter on mouseout/mouseover
@@ -570,11 +580,17 @@ document.addEventListener("mouseenter", (e) => {
     // Cap minimum dimensions to prevent attaching onto small layout logos or page icons
     if (img.naturalWidth < 150 || img.naturalHeight < 150) return;
 
+    // Ignore images that are off-screen (pre-fetched by the website for the next page)
+    const rect = img.getBoundingClientRect();
+    const isInViewport = rect.top < window.innerHeight && rect.bottom > 0
+                      && rect.left < window.innerWidth  && rect.right > 0;
+    if (!isInViewport) return;
+
     clearTimeout(hideTimeout);
     activeTargetImage = img;
 
     // Position the trigger button in the top-right corner of the hovered image
-    const rect = img.getBoundingClientRect();
+    // (rect is already computed above for the viewport check)
     const top = rect.top + window.scrollY + 10;
     const left = rect.right + window.scrollX - 98;
 
@@ -600,8 +616,11 @@ function updateSidebarStatus(img) {
   }
   statusText.innerText = `${img.naturalWidth}x${img.naturalHeight}`;
 
-  const state = imageStates.get(img);
-  if (state) {
+  const state = imageStates.get(getImgKey(img));
+  if (state && state.isLoading) {
+    // Currently translating — show loading state, don't change language/font settings
+    translateBtn.innerText = "Translating...";
+  } else if (state) {
     setLanguage(state.language);
     currentFontSize = state.fontSize || 24;
     fontVal.innerText = currentFontSize;
@@ -643,7 +662,11 @@ function extractImageBase64(img) {
 
 // Perform Translation Pipeline Request
 function performTranslation(img) {
-  const state = imageStates.get(img);
+  const key = getImgKey(img);
+  const state = imageStates.get(key);
+
+  // Guard: already loading — prevent duplicate requests from double-clicks
+  if (state && state.isLoading) return;
 
   // Toggle existing translated visuals
   if (state) {
@@ -670,6 +693,9 @@ function performTranslation(img) {
   translateBtn.innerText = "Translating...";
   translateBtn.classList.add("loading");
 
+  // Set loading state before firing request so any re-hover shows correct status
+  imageStates.set(key, { isLoading: true, language: currentLanguage, fontSize: currentFontSize });
+
   extractImageBase64(img)
   .then(base64Data => {
     chrome.runtime.sendMessage({
@@ -679,10 +705,9 @@ function performTranslation(img) {
       fontSize: currentFontSize
     }, (response) => {
       if (response && response.status === "success") {
-        const originalSrc = img.src;
-
         const newState = {
-          originalSrc: originalSrc,
+          isLoading: false,
+          originalSrc: img.src,
           isTranslated: true,
           language: currentLanguage,
           fontSize: currentFontSize,
@@ -693,9 +718,10 @@ function performTranslation(img) {
         const overlay = createTranslationOverlay(img, response.ocrResults, newState);
         newState.overlayElement = overlay;
 
-        imageStates.set(img, newState);
+        imageStates.set(key, newState);
         translateBtn.innerText = "Show Original";
       } else {
+        imageStates.delete(key);
         alert("Translation failed: " + (response ? response.error : "Unknown error"));
         translateBtn.innerText = "Translate";
       }
@@ -704,6 +730,7 @@ function performTranslation(img) {
   })
   .catch(err => {
     console.error("[MangaTranslator] Capture failed:", err);
+    imageStates.delete(key);
     alert("Capture failed: " + err.message);
     translateBtn.innerText = "Translate";
     translateBtn.classList.remove("loading");
@@ -714,7 +741,7 @@ function performTranslation(img) {
 function triggerInstantReRender() {
   if (!activeTargetImage) return;
   const img = activeTargetImage;
-  const state = imageStates.get(img);
+  const state = imageStates.get(getImgKey(img));
   if (!state || !state.isTranslated || !state.overlayElement) return;
 
   state.fontSize = currentFontSize;
@@ -739,7 +766,7 @@ translateBtn.addEventListener("click", () => {
 const clearCacheBtn = document.getElementById("mt-clear-cache-btn");
 
 function clearAllTranslations() {
-  for (const [img, state] of imageStates.entries()) {
+  for (const [key, state] of imageStates.entries()) {
     if (state.overlayElement && state.overlayElement.parentNode) {
       state.overlayElement.parentNode.removeChild(state.overlayElement);
     }
