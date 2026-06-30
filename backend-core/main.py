@@ -563,6 +563,47 @@ async def translate_endpoint(request: TranslationRequest):
                         ]
                         ocr_results.append(OCRResult(box=bubble_poly, text=bubble_text))
                         
+                # Fallback: If no OCR results were found by ComicTextDetector, run PaddleOCR on the entire image
+                if not ocr_results:
+                    logger.info("No text detected by ComicTextDetector. Running PaddleOCR fallback on the entire image...")
+                    image_cv = np.array(pil_image)
+                    image_cv = image_cv[:, :, ::-1].copy()
+                    
+                    detector_fallback = get_paddle_ocr(norm_lang)
+                    res = detector_fallback.predict(image_cv)
+                    if res and len(res) > 0:
+                        item = res[0]
+                        json_data = item.json.get('res', {})
+                        dt_polys = json_data.get('dt_polys', [])
+                        rec_texts = json_data.get('rec_texts', [])
+                        
+                        for poly, text in zip(dt_polys, rec_texts):
+                            text = text.strip()
+                            if not text:
+                                continue
+                            
+                            poly_float = [[float(pt[0]), float(pt[1])] for pt in poly]
+                            
+                            # For Japanese, crop and run manga-ocr on the bounding box for higher accuracy
+                            if norm_lang == "ja":
+                                try:
+                                    xs = [pt[0] for pt in poly]
+                                    ys = [pt[1] for pt in poly]
+                                    x1_c = max(0, int(round(min(xs))))
+                                    y1_c = max(0, int(round(min(ys))))
+                                    x2_c = min(orig_w, int(round(max(xs))))
+                                    y2_c = min(orig_h, int(round(max(ys))))
+                                    if x2_c > x1_c and y2_c > y1_c:
+                                        line_crop = pil_image.crop((x1_c, y1_c, x2_c, y2_c))
+                                        mocr = get_mocr()
+                                        mocr_text = mocr(line_crop)
+                                        if mocr_text:
+                                            text = mocr_text.strip()
+                                except Exception as mocr_err:
+                                    logger.error(f"MangaOCR fallback crop failed: {mocr_err}")
+                                    
+                            ocr_results.append(OCRResult(box=poly_float, text=text))
+                            
                 # 3. Translation Execution
                 if ocr_results:
                     original_texts = [res.text for res in ocr_results]

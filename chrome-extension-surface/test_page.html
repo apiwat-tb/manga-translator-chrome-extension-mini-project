@@ -1,11 +1,13 @@
 <!DOCTYPE html>
 <html>
+
 <head>
   <meta charset="utf-8">
   <title>Manga Translator Extension Test Page</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@700&family=Noto+Sans+SC:wght@700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@700&family=Noto+Sans+SC:wght@700&display=swap"
+    rel="stylesheet">
   <style>
     body {
       font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
@@ -15,6 +17,7 @@
       max-width: 900px;
       margin: 0 auto;
     }
+
     h1 {
       font-size: 28px;
       background: linear-gradient(135deg, #a855f7, #6366f1);
@@ -22,16 +25,19 @@
       -webkit-text-fill-color: transparent;
       margin-bottom: 8px;
     }
+
     .subtitle {
       color: #a1a1aa;
       margin-bottom: 30px;
     }
+
     .panel-container {
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 30px;
       margin-top: 20px;
     }
+
     .panel-card {
       background: #18181b;
       border: 1px solid #27272a;
@@ -41,13 +47,15 @@
       flex-direction: column;
       align-items: center;
       gap: 15px;
-      box-shadow: 0 4px 20px rgba(0,0,0,0.25);
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
     }
+
     .panel-card h2 {
       margin: 0;
       font-size: 16px;
       color: #c084fc;
     }
+
     img {
       border: 2px solid #3f3f46;
       border-radius: 6px;
@@ -57,19 +65,26 @@
     }
   </style>
 </head>
+
 <body>
   <h1>Local Manga & Manhua Translator Test Page</h1>
-  <p class="subtitle">Use this page to verify that the unpacked extension loads correctly, intercepts panels, and performs in-place translations.</p>
-  
+  <p class="subtitle">Use this page to verify that the unpacked extension loads correctly, intercepts panels, and
+    performs in-place translations.</p>
+
   <div class="panel-container">
     <div class="panel-card">
       <h2>Japanese Panel (こんにちは)</h2>
       <img id="img-ja" width="400" height="150" alt="Japanese text bubble" />
     </div>
-    
+
     <div class="panel-card">
       <h2>Chinese Panel (你好世界)</h2>
       <img id="img-zh" width="400" height="150" alt="Chinese text bubble" />
+    </div>
+
+    <div class="panel-card">
+      <h2>Spanish Panel (Hola Mundo)</h2>
+      <img id="img-es" width="400" height="150" alt="Spanish text bubble" />
     </div>
   </div>
 
@@ -84,11 +99,11 @@
         const ctxJa = canvasJa.getContext("2d");
         ctxJa.fillStyle = "#ffffff";
         ctxJa.fillRect(0, 0, 400, 150);
-        
+
         ctxJa.font = "bold 32px 'Noto Sans JP', sans-serif";
         ctxJa.fillStyle = "#000000";
         ctxJa.fillText("こんにちは", 40, 90);
-        
+
         document.getElementById("img-ja").src = canvasJa.toDataURL("image/png");
 
         // 2. Chinese Panel
@@ -98,12 +113,26 @@
         const ctxZh = canvasZh.getContext("2d");
         ctxZh.fillStyle = "#ffffff";
         ctxZh.fillRect(0, 0, 400, 150);
-        
+
         ctxZh.font = "bold 32px 'Noto Sans SC', sans-serif";
         ctxZh.fillStyle = "#000000";
         ctxZh.fillText("你好世界", 40, 90);
-        
+
         document.getElementById("img-zh").src = canvasZh.toDataURL("image/png");
+
+        // 3. Spanish Panel
+        const canvasEs = document.createElement("canvas");
+        canvasEs.width = 400;
+        canvasEs.height = 150;
+        const ctxEs = canvasEs.getContext("2d");
+        ctxEs.fillStyle = "#ffffff";
+        ctxEs.fillRect(0, 0, 400, 150);
+
+        ctxEs.font = "bold 32px sans-serif";
+        ctxEs.fillStyle = "#000000";
+        ctxEs.fillText("Hola Mundo", 40, 90);
+
+        document.getElementById("img-es").src = canvasEs.toDataURL("image/png");
       });
     });
   </script>
@@ -113,7 +142,7 @@
     window.chrome = window.chrome || {};
     window.chrome.storage = {
       local: {
-        get: function(keys, callback) {
+        get: function (keys, callback) {
           const result = {};
           const keyList = Array.isArray(keys) ? keys : [keys];
           keyList.forEach(k => {
@@ -121,7 +150,7 @@
           });
           callback(result);
         },
-        set: function(items, callback) {
+        set: function (items, callback) {
           for (let k in items) {
             localStorage.setItem("mock_storage_" + k, items[k]);
           }
@@ -131,9 +160,9 @@
     };
     window.chrome.runtime = {
       onMessage: {
-        addListener: () => {}
+        addListener: () => { }
       },
-      sendMessage: function(message, callback) {
+      sendMessage: function (message, callback) {
         console.log("[Extension Mock] sendMessage:", message);
         if (message.action === "translate_image") {
           const bodyData = {
@@ -149,59 +178,58 @@
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(bodyData)
           })
-          .then(response => {
-            if (!response.ok) {
-              throw new Error("HTTP error " + response.status);
-            }
-            return response.json();
-          })
-          .then(data => {
-            callback({
-              status: "success",
-              translatedImage: data.image,
-              ocrResults: data.ocr_results,
-              inpainted_image: data.inpainted_image
+            .then(response => {
+              if (!response.ok) {
+                throw new Error("HTTP error " + response.status);
+              }
+              return response.json();
+            })
+            .then(data => {
+              callback({
+                status: "success",
+                translatedImage: data.image,
+                ocrResults: data.ocr_results,
+                inpainted_image: data.inpainted_image
+              });
+            })
+            .catch(error => {
+              console.error("[Extension Mock] Translation error:", error);
+              callback({ status: "error", error: error.message });
             });
-          })
-          .catch(error => {
-            console.error("[Extension Mock] Translation error:", error);
-            callback({ status: "error", error: error.message });
-          });
         } else if (message.action === "clear_cache") {
           fetch("http://localhost:8001/clear_cache", {
             method: "POST"
           })
-          .then(response => {
-            if (!response.ok) {
-              throw new Error("HTTP error " + response.status);
-            }
-            return response.json();
-          })
-          .then(data => {
-            callback({ status: "success", data });
-          })
-          .catch(error => {
-            console.error("[Extension Mock] Clear Cache error:", error);
-            callback({ status: "error", error: error.message });
-          });
+            .then(response => {
+              if (!response.ok) {
+                throw new Error("HTTP error " + response.status);
+              }
+              return response.json();
+            })
+            .then(data => {
+              callback({ status: "success", data });
+            })
+            .catch(error => {
+              console.error("[Extension Mock] Clear Cache error:", error);
+              callback({ status: "error", error: error.message });
+            });
         } else if (message.action === "fetch_image_as_base64") {
           fetch(message.url)
-          .then(r => r.blob())
-          .then(blob => {
-            const reader = new FileReader();
-            reader.onloadend = () => {
-              callback({ status: "success", base64: reader.result });
-            };
-            reader.readAsDataURL(blob);
-          })
-          .catch(err => {
-            console.error("[Extension Mock] Fetch error:", err);
-            callback({ status: "error", error: err.message });
-          });
+            .then(r => r.blob())
+            .then(blob => {
+              const reader = new FileReader();
+              reader.onloadend = () => {
+                callback({ status: "success", base64: reader.result });
+              };
+              reader.readAsDataURL(blob);
+            })
+            .catch(err => {
+              console.error("[Extension Mock] Fetch error:", err);
+              callback({ status: "error", error: err.message });
+            });
         }
       }
     };
   </script>
   <script src="content.js"></script>
 </body>
-

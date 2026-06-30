@@ -213,7 +213,7 @@ style.textContent = `
 }
 
 .mt-image-overlay {
-  position: absolute;
+  position: fixed;
   pointer-events: none;
   z-index: 2147483630;
   overflow: hidden;
@@ -242,6 +242,47 @@ style.textContent = `
   pointer-events: auto;
   cursor: default;
 }
+
+/* Auto Translate Toggle Switch Styles */
+.mt-switch-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+.mt-switch {
+  position: relative;
+  display: inline-block;
+  width: 36px;
+  height: 20px;
+}
+.mt-switch input {
+  display: none;
+}
+.mt-slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0; left: 0; right: 0; bottom: 0;
+  background-color: rgba(255, 255, 255, 0.15);
+  transition: .2s;
+  border-radius: 20px;
+}
+.mt-slider::before {
+  position: absolute;
+  content: "";
+  height: 14px;
+  width: 14px;
+  left: 3px;
+  bottom: 3px;
+  background-color: white;
+  transition: .2s;
+  border-radius: 50%;
+}
+input:checked + .mt-slider {
+  background-color: #7c3aed;
+}
+input:checked + .mt-slider::before {
+  transform: translateX(16px);
+}
 `;
 document.head.appendChild(style);
 
@@ -255,19 +296,26 @@ let reRenderDebounce = null;
 // Map to store processed image states: key (img src) -> { originalSrc, isTranslated, isLoading, language, fontSize, ocrResults, overlayElement, resizeObserver }
 const imageStates = new Map();
 
+// Viewport-aware Auto-Translation State Variables
+let autoTranslateEnabled = false;
+let pageIntersectionObserver = null;
+let domMutationObserver = null;
+const autoTranslateTimers = new Map();
+
 // Helper: Get stable string key for imageStates from an img element (strips query params & hash)
 function getImgKey(img) {
   return (img.src || "").split('?')[0].split('#')[0];
 }
 
-// Helper: Reposition overlay using getBoundingClientRect so it works inside scrollable/nested containers
+// Helper: Reposition overlay using position:fixed + direct viewport coordinates.
+// Using fixed positioning makes the overlay completely independent of any parent container
+// transforms, overflow:hidden, nested scroll, or framework-managed layout (e.g. MangaDex React).
 function repositionOverlay(img, overlay) {
-  const imgRect    = img.getBoundingClientRect();
-  const parentRect = img.parentElement.getBoundingClientRect();
-  overlay.style.top    = `${imgRect.top  - parentRect.top}px`;
-  overlay.style.left   = `${imgRect.left - parentRect.left}px`;
-  overlay.style.width  = `${imgRect.width}px`;
-  overlay.style.height = `${imgRect.height}px`;
+  const rect = img.getBoundingClientRect();
+  overlay.style.top    = `${rect.top}px`;
+  overlay.style.left   = `${rect.left}px`;
+  overlay.style.width  = `${rect.width}px`;
+  overlay.style.height = `${rect.height}px`;
 }
 
 // Helper: Draw solid colors over the speech bubble locations on canvas mask
@@ -309,11 +357,7 @@ function applyFontScaling(img, overlay, ocrResults, size) {
 
 // Helper: Construct client-side text overlays and canvas mask
 function createTranslationOverlay(img, ocrResults, state) {
-  const parent = img.parentElement;
-  const computedStyle = window.getComputedStyle(parent);
-  if (computedStyle.position === "static") {
-    parent.style.position = "relative";
-  }
+  // No need to modify parent position — overlay uses position:fixed, always viewport-anchored
 
   const overlay = document.createElement("div");
   overlay.className = "mt-image-overlay";
@@ -398,6 +442,24 @@ function createTranslationOverlay(img, ocrResults, state) {
   return overlay;
 }
 
+// Scroll listener: reposition all active fixed overlays so they track images as the page scrolls
+// Uses requestAnimationFrame to batch updates and avoid layout thrashing
+let scrollRAF = null;
+window.addEventListener("scroll", () => {
+  if (scrollRAF) return;
+  scrollRAF = requestAnimationFrame(() => {
+    scrollRAF = null;
+    for (const [key, state] of imageStates.entries()) {
+      if (!state.isTranslated || !state.overlayElement) continue;
+      // Find the img element that matches this key to reposition the overlay
+      const img = document.querySelector(`img[src="${key}"], img[src^="${key}"]`);
+      if (img) {
+        repositionOverlay(img, state.overlayElement);
+      }
+    }
+  });
+}, { passive: true, capture: true });
+
 // Create & Inject Floating Panel Container
 const sidebar = document.createElement("div");
 sidebar.id = "manga-translator-sidebar";
@@ -415,6 +477,19 @@ sidebar.innerHTML = `
         <button id="mt-lang-jp" class="mt-toggle-btn active" style="flex: 1;">JP</button>
         <button id="mt-lang-cn" class="mt-toggle-btn" style="flex: 1;">CN</button>
         <button id="mt-lang-es" class="mt-toggle-btn" style="flex: 1;">ES</button>
+      </div>
+    </div>
+
+    <div style="border-top: 1px solid rgba(255,255,255,0.1); padding-top: 10px; display: flex; flex-direction: column; gap: 4px;">
+      <div class="mt-switch-row">
+        <span class="mt-label">Auto Translate</span>
+        <label class="mt-switch">
+          <input type="checkbox" id="mt-auto-toggle" />
+          <span class="mt-slider"></span>
+        </label>
+      </div>
+      <div id="mt-auto-status" style="font-size: 9px; color: rgba(255,255,255,0.35);">
+        Off — hover an image to translate manually
       </div>
     </div>
     
@@ -502,6 +577,8 @@ const fontDecBtn = document.getElementById("mt-font-dec");
 const fontIncBtn = document.getElementById("mt-font-inc");
 const translateBtn = document.getElementById("mt-translate-btn");
 const statusText = document.getElementById("mt-status-text");
+const autoToggle = document.getElementById("mt-auto-toggle");
+const autoStatusEl = document.getElementById("mt-auto-status");
 
 // Sidebar Collapse / Expand Toggle
 sidebarToggle.addEventListener("click", () => {
@@ -585,6 +662,11 @@ document.addEventListener("mouseenter", (e) => {
     const isInViewport = rect.top < window.innerHeight && rect.bottom > 0
                       && rect.left < window.innerWidth  && rect.right > 0;
     if (!isInViewport) return;
+
+    // Ignore already translated or loading images to avoid UI clutter
+    const key = getImgKey(img);
+    const state = imageStates.get(key);
+    if (state && (state.isTranslated || state.isLoading)) return;
 
     clearTimeout(hideTimeout);
     activeTargetImage = img;
@@ -802,5 +884,156 @@ clearCacheBtn.addEventListener("click", () => {
     }
   });
 });
+
+// --- Viewport-aware Auto-Translation Observers and Logic ---
+
+function isValidMangaImage(img) {
+  // Skip images not yet loaded
+  if (!img.complete || !img.naturalWidth) return false;
+  // Skip small icons, logos or page assets
+  if (img.naturalWidth < 150 || img.naturalHeight < 150) return false;
+  // Skip images that are already translated or currently loading
+  const key = getImgKey(img);
+  const state = imageStates.get(key);
+  if (state) return false;
+  return true;
+}
+
+function scheduleAutoTranslate(img) {
+  if (!autoTranslateEnabled) return;
+  if (!isValidMangaImage(img)) return;
+
+  const key = getImgKey(img);
+
+  // Clear any existing pending timer for this image
+  if (autoTranslateTimers.has(key)) {
+    clearTimeout(autoTranslateTimers.get(key));
+  }
+
+  // Wait 300ms of continuous visibility before translating
+  // (prevents translating images that just scroll past quickly)
+  const timer = setTimeout(() => {
+    autoTranslateTimers.delete(key);
+    // Re-check validity — user may have scrolled away or state may have changed
+    if (!isValidMangaImage(img)) return;
+    const rect = img.getBoundingClientRect();
+    const stillVisible = rect.top < window.innerHeight && rect.bottom > 0
+                      && rect.left < window.innerWidth  && rect.right > 0;
+    if (!stillVisible) return;
+    performTranslation(img);
+  }, 300);
+
+  autoTranslateTimers.set(key, timer);
+}
+
+function enableAutoTranslate() {
+  // IntersectionObserver: fires when an img enters/leaves the real viewport
+  pageIntersectionObserver = new IntersectionObserver((entries) => {
+    entries.forEach(entry => {
+      const img = entry.target;
+      const key = getImgKey(img);
+      if (entry.isIntersecting) {
+        scheduleAutoTranslate(img);
+      } else {
+        // Image scrolled away — cancel pending timer
+        if (autoTranslateTimers.has(key)) {
+          clearTimeout(autoTranslateTimers.get(key));
+          autoTranslateTimers.delete(key);
+        }
+      }
+    });
+  }, {
+    rootMargin: "0px",    // must be fully on screen — no pre-fetch margin
+    threshold: 0.1        // at least 10% of the image must be visible
+  });
+
+  // Observe all current images on the page
+  document.querySelectorAll("img").forEach(img => {
+    observeIfValid(img);
+  });
+
+  // MutationObserver: watch for images added dynamically by frameworks (like React on MangaDex)
+  domMutationObserver = new MutationObserver((mutations) => {
+    mutations.forEach(mutation => {
+      mutation.addedNodes.forEach(node => {
+        if (node.nodeType !== 1) return; // element nodes only
+        if (node.tagName === "IMG") {
+          observeIfValid(node);
+        }
+        node.querySelectorAll?.("img").forEach(observeIfValid);
+      });
+    });
+  });
+
+  domMutationObserver.observe(document.body, {
+    childList: true,
+    subtree: true
+  });
+
+  autoStatusEl.innerText = "On — translating visible pages";
+}
+
+function observeIfValid(img) {
+  // If image not yet loaded, wait for it then check size
+  if (!img.complete) {
+    img.addEventListener("load", () => {
+      if (img.naturalWidth >= 150 && img.naturalHeight >= 150) {
+        pageIntersectionObserver?.observe(img);
+      }
+    }, { once: true });
+  } else if (img.naturalWidth >= 150 && img.naturalHeight >= 150) {
+    pageIntersectionObserver?.observe(img);
+  }
+}
+
+function disableAutoTranslate() {
+  // Cancel all pending timers
+  autoTranslateTimers.forEach(timer => clearTimeout(timer));
+  autoTranslateTimers.clear();
+
+  // Disconnect observers
+  pageIntersectionObserver?.disconnect();
+  pageIntersectionObserver = null;
+  domMutationObserver?.disconnect();
+  domMutationObserver = null;
+
+  autoStatusEl.innerText = "Off — hover an image to translate manually";
+}
+
+// Attach Auto-Translate Toggle Listener
+autoToggle.addEventListener("change", () => {
+  autoTranslateEnabled = autoToggle.checked;
+  
+  // Save preference to storage (handle extension API or mock storage helper)
+  if (chrome && chrome.storage && chrome.storage.local) {
+    chrome.storage.local.set({ autoTranslateEnabled });
+  } else {
+    localStorage.setItem("mock_storage_autoTranslateEnabled", autoTranslateEnabled);
+  }
+
+  if (autoTranslateEnabled) {
+    enableAutoTranslate();
+  } else {
+    disableAutoTranslate();
+  }
+});
+
+// Load auto-translate preference on startup
+if (chrome && chrome.storage && chrome.storage.local) {
+  chrome.storage.local.get(["autoTranslateEnabled"], (result) => {
+    if (result && result.autoTranslateEnabled) {
+      autoTranslateEnabled = true;
+      autoToggle.checked = true;
+      enableAutoTranslate();
+    }
+  });
+} else {
+  const saved = localStorage.getItem("mock_storage_autoTranslateEnabled");
+  if (saved === "true") {
+    autoTranslateEnabled = true;
+    autoToggle.checked = true;
+    enableAutoTranslate();
+  }
+}
 
 })();
